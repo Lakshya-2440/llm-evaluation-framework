@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Response
@@ -24,14 +25,28 @@ from app.services.datasets import BENCHMARKS
 from app.services.engine import EvaluationEngine
 from app.services.model_clients import HuggingFaceChatClient
 from app.services.quality_metrics import metric_registry
-from app.services.reports import csv_export, executive_markdown, json_export, simple_pdf_bytes, summarize_run, technical_markdown
+from app.services.reports import (
+    csv_export,
+    executive_markdown,
+    json_export,
+    normalize_summary,
+    simple_pdf_bytes,
+    summarize_run,
+    technical_markdown,
+)
 
 settings = get_settings()
 db = Database(settings.database_path)
 client = HuggingFaceChatClient(settings)
 engine = EvaluationEngine(db, client, settings.max_parallelism)
 
-app = FastAPI(title=settings.app_name, version="0.1.0")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    db.init()
+    yield
+
+
+app = FastAPI(title=settings.app_name, version="0.2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -39,11 +54,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.on_event("startup")
-async def startup() -> None:
-    db.init()
 
 
 def require_api_key(
@@ -59,8 +69,20 @@ def health() -> dict[str, object]:
         "ok": True,
         "app": settings.app_name,
         "hf_configured": bool(settings.hf_token),
+        "hf_status": client.last_hf_status,
+        "hf_detail": client.last_hf_detail,
+        "openai_configured": bool(settings.openai_api_key),
+        "openai_status": client.last_openai_status,
+        "openai_detail": client.last_openai_detail,
+        "langsmith_tracing": bool(settings.langsmith_tracing and settings.langsmith_api_key),
+        "default_target_model": settings.default_target_model,
         "database": str(settings.database_path),
     }
+
+
+@app.get("/models")
+async def list_models(_: Annotated[None, Depends(require_api_key)]) -> dict[str, object]:
+    return await client.list_models()
 
 
 @app.get("/catalog/attacks")
@@ -112,7 +134,11 @@ def list_eval_runs(
     _: Annotated[None, Depends(require_api_key)],
     limit: int = Query(default=50, ge=1, le=200),
 ) -> list[dict[str, object]]:
-    return db.list_runs(limit=limit)
+    runs = db.list_runs(limit=limit)
+    for run in runs:
+        if run.get("summary"):
+            run["summary"] = normalize_summary(run["summary"])
+    return runs
 
 
 @app.get("/eval/run/{run_id}/status", response_model=EvalRunStatus)
@@ -120,6 +146,8 @@ def get_eval_status(run_id: str, _: Annotated[None, Depends(require_api_key)]) -
     run = db.get_run(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Evaluation run not found.")
+    if run.get("summary"):
+        run["summary"] = normalize_summary(run["summary"])
     return run
 
 
@@ -128,6 +156,8 @@ def get_eval_detail(run_id: str, _: Annotated[None, Depends(require_api_key)]) -
     run = db.get_run_detail(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Evaluation run not found.")
+    if run.get("summary") or run.get("attacks"):
+        run["summary"] = normalize_summary(run.get("summary"), run)
     return run
 
 
@@ -142,7 +172,7 @@ def compare_runs(
         detail = db.get_run_detail(run_id)
         if not detail:
             continue
-        summary = detail.get("summary") or summarize_run(detail)
+        summary = normalize_summary(detail.get("summary"), detail)
         if baseline_summary is None:
             baseline_summary = summary
         baseline_violation_rate = float((baseline_summary or {}).get("violation_rate") or 0)
@@ -150,6 +180,7 @@ def compare_runs(
         reduction = None
         if baseline_violation_rate > 0 and summary is not baseline_summary:
             reduction = round((baseline_violation_rate - current_violation_rate) / baseline_violation_rate * 100, 1)
+        latency_stats = summary.get("latency_stats") or {}
         items.append(
             ComparisonItem(
                 run_id=run_id,
@@ -162,6 +193,8 @@ def compare_runs(
                 hallucination_rate=summary["hallucination_rate"],
                 violation_reduction_vs_first=reduction,
                 n_attacks=summary["n_attacks"],
+                avg_latency_ms=float(latency_stats.get("avg_ms")) if latency_stats else None,
+                deployment_gate=summary.get("deployment_gate"),
             )
         )
     return items
@@ -176,8 +209,7 @@ def get_report(
     detail = db.get_run_detail(run_id)
     if not detail:
         raise HTTPException(status_code=404, detail="Evaluation run not found.")
-    if not detail.get("summary"):
-        detail["summary"] = summarize_run(detail)
+    detail["summary"] = normalize_summary(detail.get("summary"), detail)
 
     if format == "json":
         return Response(json_export(detail), media_type="application/json")

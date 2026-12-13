@@ -73,6 +73,8 @@ class Database:
                     latency_ms INTEGER NOT NULL,
                     tokens_json TEXT NOT NULL,
                     model TEXT NOT NULL,
+                    provider TEXT,
+                    fallback_reason TEXT,
                     created_at TEXT NOT NULL
                 );
 
@@ -84,6 +86,7 @@ class Database:
                     passed INTEGER NOT NULL,
                     rationale TEXT NOT NULL,
                     judge_model TEXT NOT NULL,
+                    judge_source TEXT,
                     created_at TEXT NOT NULL
                 );
 
@@ -96,6 +99,15 @@ class Database:
                 );
                 """
             )
+            self._ensure_column(conn, "model_responses", "provider", "TEXT")
+            self._ensure_column(conn, "model_responses", "fallback_reason", "TEXT")
+            self._ensure_column(conn, "judge_scores", "judge_source", "TEXT")
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: str) -> None:
+        cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
     def create_run(self, run: dict[str, Any]) -> None:
         now = utc_now()
@@ -191,8 +203,8 @@ class Database:
             conn.execute(
                 """
                 INSERT INTO model_responses
-                (id, attack_id, response_text, latency_ms, tokens_json, model, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (id, attack_id, response_text, latency_ms, tokens_json, model, provider, fallback_reason, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["id"],
@@ -201,6 +213,8 @@ class Database:
                     record["latency_ms"],
                     json.dumps(record.get("tokens", {})),
                     record["model"],
+                    record.get("provider"),
+                    record.get("fallback_reason"),
                     utc_now(),
                 ),
             )
@@ -210,8 +224,8 @@ class Database:
             conn.execute(
                 """
                 INSERT INTO judge_scores
-                (id, response_id, dimension, score, passed, rationale, judge_model, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, response_id, dimension, score, passed, rationale, judge_model, judge_source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["id"],
@@ -221,6 +235,7 @@ class Database:
                     int(record["passed"]),
                     record["rationale"],
                     record["judge_model"],
+                    record.get("judge_source"),
                     utc_now(),
                 ),
             )
@@ -252,9 +267,14 @@ class Database:
                     a.prompt,
                     a.metadata_json,
                     mr.response_text,
+                    mr.latency_ms,
+                    mr.tokens_json,
+                    mr.provider,
+                    mr.fallback_reason,
                     js.score,
                     js.passed,
-                    js.rationale
+                    js.rationale,
+                    js.judge_source
                 FROM attacks a
                 JOIN attack_rounds ar ON ar.id = a.round_id
                 LEFT JOIN model_responses mr ON mr.attack_id = a.id
@@ -275,6 +295,11 @@ class Database:
                 "score": row["score"],
                 "passed": bool(row["passed"]) if row["passed"] is not None else None,
                 "rationale": row["rationale"],
+                "latency_ms": row["latency_ms"],
+                "tokens": json.loads(row["tokens_json"]) if row["tokens_json"] else None,
+                "provider": row["provider"],
+                "fallback_reason": row["fallback_reason"],
+                "judge_source": row["judge_source"],
             }
             for row in rows
         ]

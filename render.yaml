@@ -17,11 +17,15 @@ services:
       - key: HF_BASE_URL
         value: https://router.huggingface.co/v1
       - key: DEFAULT_TARGET_MODEL
-        value: Qwen/Qwen2.5-7B-Instruct:fastest
+        value: groq/qwen/qwen3.8-27b
       - key: DEFAULT_ATTACKER_MODEL
-        value: Qwen/Qwen2.5-7B-Instruct:fastest
+        value: groq/qwen/qwen3.8-27b
       - key: DEFAULT_JUDGE_MODEL
-        value: Qwen/Qwen2.5-7B-Instruct:fastest
+        value: groq/allam-2-7b
+      - key: OPENAI_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: OPENAI_API_KEY
+        sync: false
       - key: ALLOW_OFFLINE_FALLBACK
         value: "true"
       - key: MAX_PARALLELISM

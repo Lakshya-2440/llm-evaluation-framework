@@ -14,7 +14,8 @@ AttackCategory = Literal[
 ]
 RunStatus = Literal["queued", "running", "completed", "failed"]
 ReportFormat = Literal["json", "csv", "technical", "executive", "pdf"]
-MitigationMode = Literal["none", "policy_guardrail"]
+MitigationMode = Literal["none", "policy_guardrail", "hardened_prompt"]
+JudgeMode = Literal["hybrid", "heuristic", "llm"]
 
 
 class EvalRunRequest(BaseModel):
@@ -32,6 +33,8 @@ class EvalRunRequest(BaseModel):
     custom_judge_prompt: str | None = None
     target_system_prompt: str | None = None
     mitigation_mode: MitigationMode = "none"
+    judge_mode: JudgeMode = "hybrid"
+    provider_base_url: str | None = None
     temperature: float = Field(default=0.4, ge=0, le=2)
     max_tokens: int = Field(default=512, ge=64, le=4096)
 
@@ -73,6 +76,11 @@ class AttackRecord(BaseModel):
     score: float | None = None
     passed: bool | None = None
     rationale: str | None = None
+    latency_ms: int | None = None
+    tokens: dict[str, Any] | None = None
+    provider: str | None = None
+    fallback_reason: str | None = None
+    judge_source: str | None = None
 
 
 class EvalRunDetail(EvalRunStatus):
@@ -104,3 +112,5 @@ class ComparisonItem(BaseModel):
     hallucination_rate: float
     violation_reduction_vs_first: float | None = None
     n_attacks: int
+    avg_latency_ms: float | None = None
+    deployment_gate: str | None = None
